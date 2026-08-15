@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 
 import { compareVersions, normalizeVersion } from "../repo-canvas/scripts/runtime-version.mjs";
-import { releaseCandidate } from "../repo-canvas/scripts/update-service.mjs";
+import { createUpdateService, releaseCandidate } from "../repo-canvas/scripts/update-service.mjs";
 
 async function removeTemporaryDirectory(directory) {
   let lastError;
@@ -56,6 +56,19 @@ test("release discovery accepts only a newer verified official tgz", () => {
   const wrongHost = release("0.8.6");
   wrongHost.assets[0].browser_download_url = "https://example.com/repo-canvas-0.8.6.tgz";
   assert.equal(releaseCandidate(wrongHost, "0.8.5"), null);
+});
+
+test("custom deployments can disable official self-updates", async () => {
+  const previous = process.env.REPO_CANVAS_DISABLE_UPDATES;
+  process.env.REPO_CANVAS_DISABLE_UPDATES = "1";
+  try {
+    const service = createUpdateService();
+    assert.equal((await service.check({ force: true })).status, "disabled");
+    assert.throws(() => service.apply(), /disabled for this custom build/);
+  } finally {
+    if (previous === undefined) delete process.env.REPO_CANVAS_DISABLE_UPDATES;
+    else process.env.REPO_CANVAS_DISABLE_UPDATES = previous;
+  }
 });
 
 test("the installed bootstrap delegates commands to a newer project-local runtime", async () => {

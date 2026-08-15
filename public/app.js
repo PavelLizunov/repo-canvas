@@ -7,13 +7,15 @@ const elements = {
   allProject: $("#allProject"), passport: $("#passport"), passportArea: $("#passportArea"),
   passportTitle: $("#passportTitle"), passportPurpose: $("#passportPurpose"), passportFacts: $("#passportFacts"),
   closePassport: $("#closePassport"), nowCount: $("#nowCount"), nowList: $("#nowList"),
-  activityList: $("#activityList"), lastSync: $("#lastSync"), canvasTitle: $("#canvasTitle"),
+  activityList: $("#activityList"), lastSync: $("#lastSync"), canvasTitle: $("#canvasTitle"), areaSelect: $("#areaSelect"),
   viewport: $("#viewport"), world: $("#world"), areaLayer: $("#areaLayer"), edgeLayer: $("#edgeLayer"),
   relationLabelLayer: $("#relationLabelLayer"), entityLayer: $("#entityLayer"), workLayer: $("#workLayer"), emptyState: $("#emptyState"), accessState: $("#accessState"), retryAccess: $("#retryAccess"), toast: $("#toast"),
   legend: $("#canvasLegend"), legendToggle: $("#legendToggle"), legendClose: $("#legendClose"),
+  logicLayer: $("#logicLayer"), technicalLayer: $("#technicalLayer"),
   renameDialog: $("#renameDialog"), renameForm: $("#renameForm"), renameTitle: $("#renameTitle"),
   renameInput: $("#renameInput"), renameCancel: $("#renameCancel"),
   refreshCanvas: $("#refreshCanvas"), regenerateMap: $("#regenerateMap"), regenerateLabel: $("#regenerateLabel"),
+  architectProgress: $("#architectProgress"), architectProgressMessage: $("#architectProgressMessage"), architectProgressDetail: $("#architectProgressDetail"),
   regenerateDialog: $("#regenerateDialog"), cancelRegenerate: $("#cancelRegenerate"), confirmRegenerate: $("#confirmRegenerate"),
   updateAvailable: $("#updateAvailable"), updateAvailableLabel: $("#updateAvailableLabel"),
   updateDialog: $("#updateDialog"), updateDialogTitle: $("#updateDialogTitle"), cancelUpdate: $("#cancelUpdate"), confirmUpdate: $("#confirmUpdate"),
@@ -30,6 +32,7 @@ const ENTITY_STEP_Y = 340;
 let snapshot = null;
 let selectedArea = "all";
 let selectedEntity = null;
+let informationLayer = "logic";
 let transform = { x: 0, y: 0, scale: 1 };
 let worldSize = { width: 1800, height: 1000 };
 let pan = null;
@@ -263,7 +266,7 @@ function renderRelations(areaPositions, entityPositions, workPositions) {
         to: offsetAnchor(anchors.to, b, targetPort),
       };
       const laneOffset = attempt === 0 ? 0 : (attempt % 2 ? -1 : 1) * Math.ceil(attempt / 2) * 34;
-      const candidate = relationCurve(anchors.from, anchors.to, { laneOffset, waypoints: detour?.waypoints });
+      const candidate = relationCurve(anchors.from, anchors.to, { laneOffset, waypoints: detour?.waypoints, obstacles: occupied });
       geometry = candidate;
       if (!routesShareLane(candidate.points, reservedRoutes, { gap: 34 })) break;
     }
@@ -380,9 +383,13 @@ function renderEntities(positions) {
     button.type = "button";
     button.dataset.entityId = entity.id;
     button.dataset.areaId = entity.areaId;
-    button.className = `project-entity ${entity.status} ${activeIds.has(entity.id) ? "has-active-work" : ""} ${selectedArea !== "all" && selectedArea !== entity.areaId ? "is-muted" : ""}`;
+    button.className = `project-entity layer-${informationLayer} ${entity.status} ${activeIds.has(entity.id) ? "has-active-work" : ""} ${selectedArea !== "all" && selectedArea !== entity.areaId ? "is-muted" : ""}`;
     button.style.cssText = `left:${p.x}px;top:${p.y}px`;
-    button.innerHTML = `<span class="entity-state">${entity.status === "problem" ? "ПРОБЛЕМА" : entity.status === "disabled" ? "ОТКЛЮЧЕНО" : entity.status === "planned" ? "ПЛАН" : "РАБОТАЕТ"}</span><strong>${escapeHtml(entityLabel(entity))}</strong><small>${escapeHtml(entity.path || entity.purpose || "смысловая сущность")}</small><i></i>`;
+    const detail = informationLayer === "logic"
+      ? entity.purpose || entity.note || "Назначение пока не описано"
+      : entity.path || [...(entity.inputs || []), ...(entity.outputs || [])].join(" → ") || "Технические детали пока не описаны";
+    button.title = detail;
+    button.innerHTML = `<span class="entity-state">${entity.status === "problem" ? "ПРОБЛЕМА" : entity.status === "disabled" ? "ОТКЛЮЧЕНО" : entity.status === "planned" ? "ПЛАН" : "РАБОТАЕТ"}</span><strong>${escapeHtml(entityLabel(entity))}</strong><small>${escapeHtml(detail)}</small><i></i>`;
     button.addEventListener("pointerdown", (event) => beginLayoutDrag(event, "entity", entity.id));
     button.addEventListener("click", (event) => { event.stopPropagation(); if (performance.now() >= suppressEntityClickUntil) showPassport(entity); });
     button.addEventListener("dblclick", (event) => { event.preventDefault(); event.stopPropagation(); openRename("entity", entity.id, entityLabel(entity)); });
@@ -464,6 +471,16 @@ function renderActivity() {
   elements.activityList.innerHTML = relevant.map((item) => `<article class="${escapeHtml(item.level)}"><i></i><span><small>${escapeHtml(relativeTime(item.ts))} · ${escapeHtml(item.actor || "agent")}</small><p>${escapeHtml(item.message)}</p></span></article>`).join("");
 }
 
+function renderAreaSelect() {
+  elements.areaSelect.innerHTML = [
+    `<option value="all">Весь проект · обзор</option>`,
+    ...snapshot.areas.map((area) => `<option value="${escapeHtml(area.id)}">${escapeHtml(areaTitle(area))}</option>`),
+  ].join("");
+  elements.areaSelect.value = selectedArea;
+  elements.allProject.classList.toggle("is-active", selectedArea === "all");
+  elements.canvasTitle.textContent = selectedArea === "all" ? "Весь проект" : areaTitle(snapshot.areas.find((area) => area.id === selectedArea));
+}
+
 function render() {
   const positions = layout();
   elements.areaValue.textContent = String(snapshot.areas.length);
@@ -472,13 +489,11 @@ function render() {
   elements.lastSync.textContent = relativeTime(snapshot.updatedAt);
   elements.emptyState.hidden = snapshot.semantic;
   renderAreas(positions.areaPositions); renderRelations(positions.areaPositions, positions.entityPositions, positions.workPositions);
-  renderEntities(positions.entityPositions); renderWork(positions.workPositions); renderTree(); renderNow(); renderActivity();
+  renderEntities(positions.entityPositions); renderWork(positions.workPositions); renderAreaSelect(); renderTree(); renderNow(); renderActivity();
 }
 
 function selectArea(id) {
   selectedArea = id;
-  elements.allProject.classList.toggle("is-active", id === "all");
-  elements.canvasTitle.textContent = id === "all" ? "Весь проект" : areaTitle(snapshot.areas.find((area) => area.id === id));
   render();
   requestAnimationFrame(fitView);
 }
@@ -543,7 +558,7 @@ async function saveRename(event) {
   if (!value) return elements.renameInput.reportValidity();
   renameSaving = true;
   try {
-    const response = await apiFetch("/api/rename", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ canvasRevision: snapshot.revision, ...renameTarget, value }) });
+    const response = await apiFetch("api/rename", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ canvasRevision: snapshot.revision, ...renameTarget, value }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Не удалось сохранить название");
     elements.renameDialog.close(); renameTarget = null;
@@ -604,7 +619,7 @@ async function endLayoutDrag(event) {
   render();
   layoutSaving = true;
   try {
-    const response = await apiFetch("/api/layout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ canvasRevision: snapshot.revision, items }) });
+    const response = await apiFetch("api/layout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ canvasRevision: snapshot.revision, items }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Не удалось сохранить раскладку");
     snapshot.revision = result.revision;
@@ -620,7 +635,7 @@ async function endLayoutDrag(event) {
 async function openWork(item) {
   if (!item?.session) return showToast("К этой работе не привязана сессия агента.", true);
   try {
-    const response = await apiFetch("/api/sessions/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workId: item.id, canvasRevision: snapshot.revision }) });
+    const response = await apiFetch("api/sessions/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workId: item.id, canvasRevision: snapshot.revision }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Не удалось открыть сессию");
     if (result.outcome === "resume") {
@@ -636,7 +651,7 @@ async function poll(force = false) {
   if (layoutDrag || layoutSaving || renameSaving) return;
   try {
     if (!force && snapshot) {
-      const revisionResponse = await apiFetch(`/api/revision?t=${Date.now()}`, { cache: "no-store" });
+      const revisionResponse = await apiFetch(`api/revision?t=${Date.now()}`, { cache: "no-store" });
       if (!revisionResponse.ok) throw new Error(`HTTP ${revisionResponse.status}`);
       const revision = await revisionResponse.json();
       if (revision.revision === snapshot.revision) {
@@ -647,13 +662,19 @@ async function poll(force = false) {
         return true;
       }
     }
-    const response = await apiFetch(`/api/state?t=${Date.now()}`, { cache: "no-store" });
+    const response = await apiFetch(`api/state?t=${Date.now()}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const next = await response.json();
     elements.connection.className = "connection is-online"; elements.connection.querySelector("b").textContent = "онлайн";
     accessBlocked = false;
     elements.accessState.hidden = true;
-    if (force || !snapshot || next.revision !== snapshot.revision) { snapshot = next; render(); if (!fitDone && snapshot.semantic) { fitDone = true; requestAnimationFrame(fitView); } }
+    if (force || !snapshot || next.revision !== snapshot.revision) {
+      const firstSnapshot = !snapshot;
+      snapshot = next;
+      if (firstSnapshot && matchMedia("(max-width: 760px)").matches && selectedArea === "all" && snapshot.areas.length) selectedArea = snapshot.areas[0].id;
+      render();
+      if (!fitDone && snapshot.semantic) { fitDone = true; requestAnimationFrame(fitView); }
+    }
     else elements.lastSync.textContent = relativeTime(snapshot.updatedAt);
     return true;
   } catch (error) {
@@ -679,7 +700,23 @@ function renderArchitectStatus(state) {
   const running = state.status === "running" || state.running;
   elements.regenerateMap.disabled = running;
   elements.regenerateMap.classList.toggle("is-running", running);
-  elements.regenerateLabel.textContent = running ? "Карта перестраивается…" : "Повторная генерация карты";
+  elements.regenerateLabel.textContent = running ? "Карта строится…" : "Сгенерировать карту заново";
+  elements.architectProgress.hidden = state.status === "idle";
+  elements.architectProgress.classList.toggle("is-failed", state.status === "failed");
+  elements.architectProgress.classList.toggle("is-done", state.status === "done");
+  const seconds = Math.floor((state.elapsedMs || 0) / 1000);
+  const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  if (state.status === "failed") {
+    elements.architectProgressMessage.textContent = "Генерация не завершена";
+    elements.architectProgressDetail.textContent = state.error || "Неизвестная ошибка";
+  } else if (state.status === "done") {
+    const result = state.result || {};
+    elements.architectProgressMessage.textContent = "Карта готова";
+    elements.architectProgressDetail.textContent = `${result.areas || 0} областей · ${result.entities || 0} сущностей · ${result.relations || 0} связей · ${elapsed}`;
+  } else if (running) {
+    elements.architectProgressMessage.textContent = state.message || "Architect работает";
+    elements.architectProgressDetail.textContent = `${elapsed} · ${state.waitHint || "можно закрыть вкладку и вернуться позже"}`;
+  }
   if (architectWasRunning && !running) {
     if (state.status === "done") {
       fitDone = false;
@@ -694,7 +731,7 @@ function renderArchitectStatus(state) {
 
 async function checkArchitectStatus() {
   try {
-    const response = await apiFetch(`/api/architect/status?t=${Date.now()}`, { cache: "no-store" });
+    const response = await apiFetch(`api/architect/status?t=${Date.now()}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     renderArchitectStatus(await response.json());
   } catch {
@@ -706,12 +743,12 @@ async function checkArchitectStatus() {
 async function regenerateMap() {
   elements.confirmRegenerate.disabled = true;
   try {
-    const response = await apiFetch("/api/architect/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const response = await apiFetch("api/architect/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     const state = await response.json();
     if (!response.ok) throw new Error(state.error || "Не удалось запустить Architect");
     elements.regenerateDialog.close();
     renderArchitectStatus(state);
-    showToast(state.started ? "Повторная генерация карты запущена." : "Генерация карты уже выполняется.");
+    showToast(state.started ? "Генерация запущена: сначала проверяем OpenAI и Codex." : "Генерация карты уже выполняется.");
   } catch (error) { showToast(error.message, true); }
   finally { elements.confirmRegenerate.disabled = false; }
 }
@@ -744,7 +781,7 @@ function renderUpdateStatus(state) {
 
 async function checkUpdateStatus(force = false) {
   try {
-    const response = await apiFetch(`/api/update/status?${force ? "refresh=1&" : ""}t=${Date.now()}`, { cache: "no-store" });
+    const response = await apiFetch(`api/update/status?${force ? "refresh=1&" : ""}t=${Date.now()}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     renderUpdateStatus(await response.json());
   } catch {
@@ -756,7 +793,7 @@ async function checkUpdateStatus(force = false) {
 async function applyUpdate() {
   elements.confirmUpdate.disabled = true;
   try {
-    const response = await apiFetch("/api/update/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const response = await apiFetch("api/update/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     const state = await response.json();
     if (!response.ok) throw new Error(state.error || "Не удалось запустить обновление");
     elements.updateDialog.close();
@@ -770,12 +807,15 @@ async function applyUpdate() {
 }
 
 elements.allProject.addEventListener("click", () => selectArea("all"));
+elements.areaSelect.addEventListener("change", () => selectArea(elements.areaSelect.value));
 elements.closePassport.addEventListener("click", () => { selectedEntity = null; elements.passport.hidden = true; });
 $("#fitView").addEventListener("click", () => selectArea("all"));
 $("#zoomIn").addEventListener("click", () => zoomAtViewportCenter(1.16));
 $("#zoomOut").addEventListener("click", () => zoomAtViewportCenter(1 / 1.16));
 elements.legendToggle.addEventListener("click", () => setLegendOpen(elements.legend.hidden));
 elements.legendClose.addEventListener("click", () => setLegendOpen(false));
+elements.logicLayer.addEventListener("click", () => { informationLayer = "logic"; elements.logicLayer.classList.add("is-active"); elements.technicalLayer.classList.remove("is-active"); render(); });
+elements.technicalLayer.addEventListener("click", () => { informationLayer = "technical"; elements.technicalLayer.classList.add("is-active"); elements.logicLayer.classList.remove("is-active"); render(); });
 elements.refreshCanvas.addEventListener("click", refreshCanvas);
 elements.regenerateMap.addEventListener("click", () => elements.regenerateDialog.showModal());
 elements.cancelRegenerate.addEventListener("click", () => elements.regenerateDialog.close());

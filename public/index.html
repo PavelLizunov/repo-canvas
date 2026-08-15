@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Repo Canvas — semantic project map</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <header class="topbar">
@@ -47,16 +47,24 @@
     <section class="canvas-shell">
       <header class="canvas-header">
         <span><small>АРХИТЕКТУРА И ТЕКУЩАЯ РАБОТА</small><h1 id="canvasTitle">Весь проект</h1></span>
+        <select id="areaSelect" class="area-select" aria-label="Выбрать область проекта"></select>
         <nav>
+          <div class="information-switch" aria-label="Слой информации">
+            <button id="logicLayer" class="is-active" type="button">Смысл</button><button id="technicalLayer" type="button">Техническое</button>
+          </div>
           <button id="refreshCanvas" class="refresh-action" type="button" aria-label="Обновить данные Canvas" title="Обновить данные Canvas">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M6.1 9a7 7 0 0 1 11.7-2.1L20 9M4 15l2.2 2.1A7 7 0 0 0 17.9 15" /></svg>
           </button>
-          <button id="regenerateMap" class="regenerate-action" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6M4 12h10M4 18h16M16 4l4 4-4 4" /></svg><span id="regenerateLabel">Повторная генерация карты</span></button>
+          <button id="regenerateMap" class="regenerate-action" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6M4 12h10M4 18h16M16 4l4 4-4 4" /></svg><span id="regenerateLabel">Сгенерировать карту заново</span></button>
           <i class="toolbar-divider" aria-hidden="true"></i>
           <button id="zoomOut" type="button" aria-label="Уменьшить">−</button><button id="fitView" type="button">Показать всё</button><button id="zoomIn" type="button" aria-label="Увеличить">+</button><button id="legendToggle" class="legend-toggle" type="button" aria-controls="canvasLegend" aria-expanded="false"><span>Легенда</span></button>
         </nav>
       </header>
       <div id="viewport" class="viewport" aria-label="Semantic repository canvas">
+        <section id="architectProgress" class="architect-progress" role="status" aria-live="polite" hidden>
+          <i aria-hidden="true"></i>
+          <span><strong id="architectProgressMessage">Подготовка…</strong><small id="architectProgressDetail"></small></span>
+        </section>
         <div id="world" class="world">
           <div id="areaLayer" class="area-layer"></div>
           <svg id="edgeLayer" class="edge-layer" aria-hidden="true"></svg>
@@ -104,8 +112,8 @@
   <dialog id="regenerateDialog" class="action-dialog">
     <form method="dialog">
       <small>АРХИТЕКТОР ПРОЕКТА</small>
-      <h2>Повторно сгенерировать карту?</h2>
-      <p>Architect заново прочитает репозиторий, сверит смысловые области, сущности и связи с текущей картой. Ручные названия и расположение существующих элементов сохранятся.</p>
+      <h2>Сгенерировать карту заново?</h2>
+      <p>Сначала проверим доступ к OpenAI и вход в Codex. Затем Architect прочитает репозиторий и отправит нужный контекст модели, после чего сохранит области и связи. Обычно это занимает 2–10 минут, большой проект — до 30 минут. Вкладку можно закрыть: работа продолжится на сервере. Ручные названия и расположение сохранятся.</p>
       <div><button id="cancelRegenerate" value="cancel" type="button">Отмена</button><button id="confirmRegenerate" class="regenerate-confirm" value="confirm" type="button">Начать генерацию</button></div>
     </form>
   </dialog>
@@ -118,6 +126,6 @@
     </form>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

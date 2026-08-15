@@ -54,6 +54,7 @@ export function releaseCandidate(release, currentVersion, { allowNonGithub = fal
 }
 
 export function createUpdateService({ host, port, apiToken, shutdown } = {}) {
+  const disabled = process.env.REPO_CANVAS_DISABLE_UPDATES === "1";
   const currentVersion = currentPackageVersion();
   const runtimeDirectory = path.join(resolveDataDirectory(projectRoot), "runtime");
   const stateFile = path.join(runtimeDirectory, "update-state.json");
@@ -71,6 +72,7 @@ export function createUpdateService({ host, port, apiToken, shutdown } = {}) {
   }
 
   function publicState() {
+    if (disabled) return { currentVersion, status: "disabled", availableVersion: null, lastCheckedAt: null };
     const persisted = diskState();
     if (persisted.status === "applying" && persisted.fromVersion === currentVersion) {
       return { currentVersion, status: "applying", availableVersion: persisted.toVersion, lastCheckedAt };
@@ -105,6 +107,7 @@ export function createUpdateService({ host, port, apiToken, shutdown } = {}) {
   }
 
   async function check({ force = false } = {}) {
+    if (disabled) return publicState();
     if (checking) return checking;
     if (!force && lastCheckedAt && Date.now() - Date.parse(lastCheckedAt) < CHECK_INTERVAL_MS) return publicState();
     checking = (async () => {
@@ -132,6 +135,7 @@ export function createUpdateService({ host, port, apiToken, shutdown } = {}) {
   }
 
   function apply() {
+    if (disabled) throw new Error("Repo Canvas self-update is disabled for this custom build");
     if (!candidate) throw new Error("No verified Repo Canvas update is available");
     const persisted = diskState();
     if (persisted.status === "applying") throw new Error("A Repo Canvas update is already running");
@@ -146,6 +150,7 @@ export function createUpdateService({ host, port, apiToken, shutdown } = {}) {
       release: candidate,
       host,
       port,
+      basePath: process.env.REPO_CANVAS_BASE_PATH || "",
       apiToken,
       parentPid: process.pid,
       allowNonGithub: process.env.NODE_ENV === "test" && apiUrl !== RELEASE_API,

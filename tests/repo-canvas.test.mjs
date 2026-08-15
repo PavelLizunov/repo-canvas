@@ -11,7 +11,7 @@ import test from "node:test";
 import { resolveSessionTarget } from "../repo-canvas/scripts/session-locator.mjs";
 import { reduceEvents } from "../repo-canvas/scripts/canvas-store.mjs";
 import { validateEvent } from "../repo-canvas/scripts/canvas-schema.mjs";
-import { anchoredZoomTransform, boxesOverlap, captionAwareDetour, captionShapesOverlap, chooseFloatingCaption, connectionAnchors, crossAreaDetour, packAreaRectangles, paddedBox, placeRelationLabel, relationCurve, routesShareLane, sampleRelationCurve } from "../public/canvas-layout.js";
+import { anchoredZoomTransform, avoidRelationObstacles, boxesOverlap, captionAwareDetour, captionShapesOverlap, chooseFloatingCaption, connectionAnchors, crossAreaDetour, packAreaRectangles, paddedBox, placeRelationLabel, relationCurve, routesShareLane, sampleRelationCurve } from "../public/canvas-layout.js";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cli = path.join(repositoryRoot, "repo-canvas", "scripts", "canvas.mjs");
@@ -244,7 +244,7 @@ function request(port, { method = "GET", path: requestPath = "/api/health", head
           const text = Buffer.concat(chunks).toString("utf8");
           let json = null;
           try { json = text ? JSON.parse(text) : null; } catch { /* static/text response */ }
-          resolve({ status: response.statusCode, text, json });
+          resolve({ status: response.statusCode, headers: response.headers, text, json });
         });
       },
     );
@@ -298,6 +298,60 @@ test("session locators stay structured and Codex Desktop binds automatically", (
   assert.equal(resolveSessionTarget({ kind: "kimi-cli", id: "session_123" }).command, "kimi -r session_123");
   assert.equal(resolveSessionTarget({ kind: "unsupported", id: "x" }), null);
   assert.throws(() => resolveSessionTarget({ kind: "codex-app", id: "x; calc.exe" }), /Invalid codex-app session id/);
+});
+
+test("semantic relation routes avoid unrelated cards", () => {
+  const obstacle = { x: 180, y: 40, width: 130, height: 120 };
+  const points = avoidRelationObstacles([{ x: 0, y: 100 }, { x: 500, y: 100 }], [obstacle]);
+  assert.ok(points.length > 2);
+  for (let index = 1; index < points.length; index += 1) {
+    const from = points[index - 1]; const to = points[index];
+    const crosses = from.y === to.y
+      ? from.y > obstacle.y && from.y < obstacle.y + obstacle.height && Math.max(from.x, to.x) > obstacle.x && Math.min(from.x, to.x) < obstacle.x + obstacle.width
+      : from.x > obstacle.x && from.x < obstacle.x + obstacle.width && Math.max(from.y, to.y) > obstacle.y && Math.min(from.y, to.y) < obstacle.y + obstacle.height;
+    assert.equal(crosses, false);
+  }
+});
+
+test("server mounts one project below a validated base path", async (t) => {
+  const root = makeRepository(t);
+  assert.equal(runCli(root, ["area", "--id", "core", "--title", "Core"]).status, 0);
+  const port = await freePort();
+  const apiToken = "x".repeat(43);
+  const basePath = "/projects/demo";
+  const server = spawn(process.execPath, [cli, "start", "--no-open", "--root", root, "--port", String(port)], {
+    cwd: root,
+    env: { ...process.env, REPO_CANVAS_API_TOKEN: apiToken, REPO_CANVAS_BASE_PATH: basePath },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    const startedOutput = await waitForOutput(server, /listening at/);
+    assert.match(startedOutput, new RegExp(`${basePath}/#token=${apiToken}`));
+
+    const redirect = await request(port, { path: basePath });
+    assert.equal(redirect.status, 308);
+    assert.equal(redirect.headers.location, `${basePath}/`);
+    assert.equal((await request(port, { path: "/" })).status, 404);
+    assert.equal((await request(port, { path: "/api/health", headers: { "X-Repo-Canvas-Token": apiToken } })).status, 404);
+
+    const index = await request(port, { path: `${basePath}/` });
+    assert.equal(index.status, 200);
+    assert.match(index.text, /href="\.\/styles\.css"/);
+    assert.match(index.text, /src="\.\/app\.js"/);
+    assert.equal((await request(port, { path: `${basePath}/styles.css` })).status, 200);
+
+    const state = await request(port, {
+      path: `${basePath}/api/state`,
+      headers: { "X-Repo-Canvas-Token": apiToken },
+    });
+    assert.equal(state.status, 200);
+    assert.equal(state.json.areas[0].id, "core");
+  } finally {
+    if (server.exitCode === null) {
+      server.kill("SIGTERM");
+      await waitForExit(server);
+    }
+  }
 });
 
 test("concurrent processes serialize complete event appends and reclaim an old dead lock", async (t) => {
@@ -364,6 +418,7 @@ test("loopback server guards navigation, reports port collision, and stops", asy
   const port = await freePort();
   const server = spawn(process.execPath, [cli, "start", "--no-open", "--root", root, "--port", String(port)], {
     cwd: root,
+    env: { ...process.env, REPO_CANVAS_TRUSTED_ORIGIN: "https://canvas.example.ts.net" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   t.after(() => { if (server.exitCode === null) server.kill("SIGTERM"); });
@@ -373,6 +428,9 @@ test("loopback server guards navigation, reports port collision, and stops", asy
 
   const badHost = await request(port, { headers: { Host: `attacker.example:${port}` } });
   assert.equal(badHost.status, 403);
+
+  const trustedProxy = await request(port, { path: "/", headers: { Host: "canvas.example.ts.net" } });
+  assert.equal(trustedProxy.status, 200);
 
   const unauthorized = await request(port, { path: "/api/state", headers: { Host: `127.0.0.1:${port}` } });
   assert.equal(unauthorized.status, 401);
@@ -425,6 +483,14 @@ test("loopback server guards navigation, reports port collision, and stops", asy
     body: payload,
   });
   assert.equal(unlinked.status, 422, unlinked.text);
+
+  const trustedProxyMutation = await request(port, {
+    method: "POST",
+    path: "/api/sessions/open",
+    headers: { ...commonHeaders, Host: "canvas.example.ts.net", Origin: "https://canvas.example.ts.net" },
+    body: payload,
+  });
+  assert.equal(trustedProxyMutation.status, 422, trustedProxyMutation.text);
 
   const stalePayload = JSON.stringify({ workId: "demo", canvasRevision: state.json.revision - 1 });
   const stale = await request(port, {

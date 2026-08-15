@@ -146,7 +146,7 @@ function probe(job) {
     const request = http.get({
       host: job.host,
       port: job.port,
-      path: "/api/health",
+      path: `${job.basePath || ""}/api/health`,
       headers: { Host: `${job.host}:${job.port}`, "X-Repo-Canvas-Token": job.apiToken },
       timeout: 800,
     }, (response) => {

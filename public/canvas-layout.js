@@ -155,7 +155,72 @@ function pointOnPolyline(points, progress) {
   };
 }
 
-export function relationCurve(from, to, { laneOffset = 0, radius = 34, waypoints = null } = {}) {
+function segmentCrossesBox(from, to, box) {
+  if (Math.abs(from.y - to.y) < .01) {
+    return from.y > box.y && from.y < box.y + box.height
+      && Math.max(from.x, to.x) > box.x && Math.min(from.x, to.x) < box.x + box.width;
+  }
+  if (Math.abs(from.x - to.x) < .01) {
+    return from.x > box.x && from.x < box.x + box.width
+      && Math.max(from.y, to.y) > box.y && Math.min(from.y, to.y) < box.y + box.height;
+  }
+  return false;
+}
+
+function simplifyOrthogonalPoints(points) {
+  const result = [];
+  for (const point of points) {
+    const previous = result.at(-1); const before = result.at(-2);
+    if (previous && Math.abs(point.x - previous.x) < .01 && Math.abs(point.y - previous.y) < .01) continue;
+    if (before && previous && ((before.x === previous.x && previous.x === point.x) || (before.y === previous.y && previous.y === point.y))) result[result.length - 1] = point;
+    else result.push(point);
+  }
+  return result;
+}
+
+function pointInsideBox(point, box) {
+  return point.x >= box.x && point.x <= box.x + box.width && point.y >= box.y && point.y <= box.y + box.height;
+}
+
+function routeScore(points, obstacles) {
+  const collisions = points.slice(1).reduce((count, point, index) => count
+    + obstacles.filter((box) => segmentCrossesBox(points[index], point, box)).length, 0);
+  const length = points.slice(1).reduce((sum, point, index) => sum
+    + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
+  return collisions * 1_000_000 + length + Math.max(0, points.length - 2) * 18;
+}
+
+function detoursAround(from, to, box) {
+  if (Math.abs(from.y - to.y) < .01) {
+    const forward = to.x >= from.x;
+    const entry = forward ? box.x : box.x + box.width; const exit = forward ? box.x + box.width : box.x;
+    return [box.y, box.y + box.height].map((y) => [from, { x: entry, y: from.y }, { x: entry, y }, { x: exit, y }, { x: exit, y: to.y }, to]);
+  }
+  const forward = to.y >= from.y;
+  const entry = forward ? box.y : box.y + box.height; const exit = forward ? box.y + box.height : box.y;
+  return [box.x, box.x + box.width].map((x) => [from, { x: from.x, y: entry }, { x, y: entry }, { x, y: exit }, { x: to.x, y: exit }, to]);
+}
+
+export function avoidRelationObstacles(initialPoints, boxes = []) {
+  let points = simplifyOrthogonalPoints(initialPoints);
+  const obstacles = boxes.filter((box) => !pointInsideBox(points[0], box) && !pointInsideBox(points.at(-1), box));
+  for (let attempt = 0; attempt < 64; attempt += 1) {
+    let collision = null;
+    for (let index = 0; index < points.length - 1 && !collision; index += 1) {
+      const box = obstacles.find((item) => segmentCrossesBox(points[index], points[index + 1], item));
+      if (box) collision = { index, box };
+    }
+    if (!collision) return points;
+    const alternatives = detoursAround(points[collision.index], points[collision.index + 1], collision.box)
+      .map(simplifyOrthogonalPoints)
+      .sort((left, right) => routeScore(left, obstacles) - routeScore(right, obstacles));
+    points.splice(collision.index, 2, ...alternatives[0]);
+    points = simplifyOrthogonalPoints(points);
+  }
+  return points;
+}
+
+export function relationCurve(from, to, { laneOffset = 0, radius = 34, waypoints = null, obstacles = [] } = {}) {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   let points;
@@ -176,6 +241,7 @@ export function relationCurve(from, to, { laneOffset = 0, radius = 34, waypoints
     const middle = Math.max(low, Math.min(high, (from.y + to.y) / 2 + laneOffset));
     points = [from, { x: from.x, y: middle }, { x: to.x, y: middle }, to];
   }
+  points = avoidRelationObstacles(points, obstacles);
   return {
     d: roundedOrthogonalPath(points, radius),
     points,

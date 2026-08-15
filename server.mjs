@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { appendEvents, createEvent, getSnapshot, packageRoot, projectRoot } from "./repo-canvas/scripts/canvas-store.mjs";
 import { runArchitect } from "./repo-canvas/scripts/architect.mjs";
+import { probeCodex } from "./repo-canvas/scripts/model-runtime.mjs";
 import { startObserver } from "./repo-canvas/scripts/observer.mjs";
 import { readRuntimeConfig } from "./repo-canvas/scripts/runtime-config.mjs";
 import { openSessionLocator } from "./repo-canvas/scripts/session-locator.mjs";
@@ -15,6 +16,9 @@ const host = process.env.CANVAS_HOST || "127.0.0.1";
 const port = Number(process.env.CANVAS_PORT || 4173);
 const publicDirectory = path.join(packageRoot, "public");
 const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const trustedOrigin = parseTrustedOrigin(process.env.REPO_CANVAS_TRUSTED_ORIGIN || "");
+const trustedHost = trustedOrigin ? new URL(trustedOrigin).host : "";
+const basePath = parseBasePath(process.env.REPO_CANVAS_BASE_PATH || "");
 const runtimeConfig = readRuntimeConfig();
 const configuredApiToken = process.env.REPO_CANVAS_API_TOKEN || "";
 if (configuredApiToken && !/^[A-Za-z0-9_-]{43}$/.test(configuredApiToken)) {
@@ -23,27 +27,64 @@ if (configuredApiToken && !/^[A-Za-z0-9_-]{43}$/.test(configuredApiToken)) {
 const apiToken = configuredApiToken || crypto.randomBytes(32).toString("base64url");
 let observerService = null;
 let architectJob = null;
-let architectState = { status: "idle", startedAt: null, finishedAt: null, result: null, error: null };
+let architectState = { status: "idle", stage: null, message: null, startedAt: null, finishedAt: null, result: null, error: null };
 const updateService = createUpdateService({ host, port, apiToken, shutdown });
 
 function publicArchitectState() {
-  return { ...architectState, running: architectJob !== null };
+  const started = architectState.startedAt ? Date.parse(architectState.startedAt) : 0;
+  const finished = architectState.finishedAt ? Date.parse(architectState.finishedAt) : Date.now();
+  return {
+    ...architectState,
+    running: architectJob !== null,
+    elapsedMs: started ? Math.max(0, finished - started) : 0,
+    waitHint: "Обычно 2–10 минут, для большого репозитория — до 30 минут",
+  };
+}
+
+function readableArchitectError(error) {
+  const message = String(error?.message || error);
+  if (/401 Unauthorized|Missing bearer|authentication/i.test(message)) {
+    return "Codex не авторизован на сервере. Сначала нужно выполнить вход в OpenAI.";
+  }
+  if (/unsupported_country_region_territory/i.test(message)) {
+    return "OpenAI недоступен с текущего сетевого маршрута сервера.";
+  }
+  if (/timed out/i.test(message)) return "Генерация превысила лимит ожидания 30 минут.";
+  return message.slice(0, 500);
 }
 
 function startArchitectRefresh() {
   if (architectJob) return false;
-  architectState = { status: "running", startedAt: new Date().toISOString(), finishedAt: null, result: null, error: null };
-  architectJob = runArchitect({ refresh: true })
+  architectState = {
+    status: "running",
+    stage: "preflight",
+    message: "Проверяем доступ к OpenAI и авторизацию Codex",
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    result: null,
+    error: null,
+  };
+  architectJob = probeCodex({ cwd: projectRoot })
+    .then((probe) => {
+      if (probe.status !== "connected") throw new Error(probe.error || "Codex connection check failed");
+      return runArchitect({
+        refresh: true,
+        replace: true,
+        onProgress: (stage, message) => { architectState = { ...architectState, stage, message }; },
+      });
+    })
     .then((result) => {
-      architectState = { ...architectState, status: "done", finishedAt: new Date().toISOString(), result, error: null };
+      architectState = { ...architectState, status: "done", stage: "done", message: "Карта готова", finishedAt: new Date().toISOString(), result, error: null };
     })
     .catch((error) => {
       architectState = {
         ...architectState,
         status: "failed",
+        stage: "failed",
+        message: "Генерация не завершена",
         finishedAt: new Date().toISOString(),
         result: null,
-        error: String(error?.message || error).slice(0, 500),
+        error: readableArchitectError(error),
       };
     })
     .finally(() => { architectJob = null; });
@@ -122,9 +163,38 @@ function parseLoopbackUrl(value, label) {
   return parsed;
 }
 
+function parseTrustedOrigin(value) {
+  if (!value) return "";
+  const parsed = new URL(value);
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    throw new Error("REPO_CANVAS_TRUSTED_ORIGIN must be an HTTPS origin without credentials, path, query, or fragment");
+  }
+  return parsed.origin;
+}
+
+function parseBasePath(value) {
+  if (!value) return "";
+  if (!/^\/(?:[A-Za-z0-9._~-]+)(?:\/[A-Za-z0-9._~-]+)*$/.test(value)) {
+    throw new Error("REPO_CANVAS_BASE_PATH must be an absolute URL path without a trailing slash");
+  }
+  return value;
+}
+
+function matchesTrustedOrigin(value) {
+  try {
+    return Boolean(trustedOrigin) && new URL(value).origin === trustedOrigin;
+  } catch {
+    return false;
+  }
+}
+
 function guardRequest(request) {
   const hostHeader = String(request.headers.host || "");
-  parseLoopbackUrl(`http://${hostHeader}`, "Host");
+  try {
+    parseLoopbackUrl(`http://${hostHeader}`, "Host");
+  } catch (error) {
+    if (!trustedHost || hostHeader !== trustedHost) throw error;
+  }
   if (request.headers["sec-fetch-site"] === "cross-site") {
     throw new HttpError(403, "Cross-site requests are not allowed");
   }
@@ -136,7 +206,13 @@ function guardMutation(request) {
     throw new HttpError(415, "Content-Type must be application/json");
   }
   const origin = request.headers.origin;
-  if (origin) parseLoopbackUrl(String(origin), "Origin");
+  if (origin) {
+    try {
+      parseLoopbackUrl(String(origin), "Origin");
+    } catch (error) {
+      if (!matchesTrustedOrigin(String(origin))) throw error;
+    }
+  }
 }
 
 function guardApiAuthorization(request) {
@@ -283,6 +359,15 @@ const server = http.createServer(async (request, response) => {
   try {
     guardRequest(request);
     const url = new URL(request.url || "/", `http://${host}:${port}`);
+    if (basePath && url.pathname === basePath) {
+      response.writeHead(308, { Location: `${basePath}/${url.search}` });
+      response.end();
+      return;
+    }
+    if (basePath) {
+      if (!url.pathname.startsWith(`${basePath}/`)) throw new HttpError(404, "Not found");
+      url.pathname = url.pathname.slice(basePath.length) || "/";
+    }
     if (url.pathname.startsWith("/api/")) guardApiAuthorization(request);
 
     if (request.method === "GET" && url.pathname === "/api/health") {
@@ -390,7 +475,7 @@ server.once("error", (error) => {
 });
 
 server.listen(port, host, () => {
-  const canvasUrl = `http://${host}:${port}/#token=${apiToken}`;
+  const canvasUrl = `http://${host}:${port}${basePath}/#token=${apiToken}`;
   console.log(`Repo Canvas root: ${projectRoot}`);
   console.log(`Repo Canvas listening at ${canvasUrl}`);
   openCanvasInBrowser(canvasUrl);

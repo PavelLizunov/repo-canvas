@@ -79,13 +79,20 @@ function uniqueIds(items, field) {
   if (new Set(values).size !== values.length) throw new Error(`Duplicate ${field} in model response`);
 }
 
-export function validateArchitecture(value, snapshot = getSnapshot()) {
+export function validateArchitecture(value, snapshot = getSnapshot(), { refresh = false } = {}) {
   if (!value || !Array.isArray(value.areas) || !Array.isArray(value.entities) || !Array.isArray(value.relations)) {
     throw new Error("Architect response is missing semantic arrays");
   }
   uniqueIds(value.areas, "id"); uniqueIds(value.entities, "id"); uniqueIds(value.relations, "id");
   const removedAreas = new Set(value.removedAreaIds || []);
   const removedEntities = new Set(value.removedEntityIds || []);
+  const removedRelations = new Set(value.removedRelationIds || []);
+  if (!refresh && (removedAreas.size || removedEntities.size || removedRelations.size)) {
+    throw new Error("Architect removals are only valid during refresh");
+  }
+  for (const area of value.areas) if (removedAreas.has(area.id)) throw new Error(`Area '${area.id}' cannot be upserted and removed together`);
+  for (const entity of value.entities) if (removedEntities.has(entity.id)) throw new Error(`Entity '${entity.id}' cannot be upserted and removed together`);
+  for (const relation of value.relations) if (removedRelations.has(relation.id)) throw new Error(`Relation '${relation.id}' cannot be upserted and removed together`);
   const areaIds = new Set([
     ...snapshot.areas.filter((item) => !removedAreas.has(item.id)).map((item) => item.id),
     ...value.areas.map((item) => item.id),
@@ -105,16 +112,16 @@ export function validateArchitecture(value, snapshot = getSnapshot()) {
 
 export function architectureEvents(value, { actor = "architect", refresh = false } = {}) {
   const snapshot = getSnapshot();
-  validateArchitecture(value, snapshot);
+  validateArchitecture(value, snapshot, { refresh });
   const events = [];
-  for (const area of value.areas) events.push(createEvent("area.upsert", { actor, payload: area }));
-  for (const entity of value.entities) events.push(createEvent("entity.upsert", { actor, payload: entity }));
-  for (const relation of value.relations) events.push(createEvent("relation.upsert", { actor, payload: relation }));
   if (refresh) {
     for (const id of value.removedRelationIds || []) events.push(createEvent("relation.remove", { actor, payload: { id, reason: "Architect refresh" } }));
     for (const id of value.removedEntityIds || []) events.push(createEvent("entity.remove", { actor, payload: { id, reason: "Architect refresh" } }));
     for (const id of value.removedAreaIds || []) events.push(createEvent("area.remove", { actor, payload: { id, reason: "Architect refresh" } }));
   }
+  for (const area of value.areas) events.push(createEvent("area.upsert", { actor, payload: area }));
+  for (const entity of value.entities) events.push(createEvent("entity.upsert", { actor, payload: entity }));
+  for (const relation of value.relations) events.push(createEvent("relation.upsert", { actor, payload: relation }));
   return events;
 }
 

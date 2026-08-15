@@ -176,7 +176,21 @@ test("architect rejects relations to entities removed by the same refresh", () =
     areas: [], entities: [],
     relations: [{ id: "bad", from: "legacy", to: "legacy", label: "self", status: "existing" }],
     removedAreaIds: [], removedEntityIds: ["legacy"], removedRelationIds: [],
-  }), /Unknown relation endpoint/);
+  }, store.getSnapshot(), { refresh: true }), /Unknown relation endpoint/);
+});
+
+test("architect removals are refresh-only, conflict-free, and ordered before upserts", () => {
+  const removal = {
+    projectTitle: "Fixture", projectSummary: "",
+    areas: [], entities: [], relations: [],
+    removedAreaIds: ["core"], removedEntityIds: [], removedRelationIds: [],
+  };
+  assert.throws(() => semantic.validateArchitecture(removal), /only valid during refresh/);
+  assert.throws(() => semantic.validateArchitecture({
+    ...removal,
+    areas: [{ id: "core", title: "Core", note: "", order: 1 }],
+  }, store.getSnapshot(), { refresh: true }), /upserted and removed together/);
+  assert.equal(semantic.architectureEvents(removal, { refresh: true })[0].type, "area.remove");
 });
 
 test("completed observer work may remain provisional when no semantic target was established", () => {
